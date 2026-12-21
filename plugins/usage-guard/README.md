@@ -53,6 +53,10 @@ Requirements: Python 3 on `PATH`. macOS and Linux have it out of the box; on Win
    - It never refreshes or rotates your token.
    - It is skipped for Bedrock, Vertex, Foundry and custom base URLs.
    - On macOS the token is read from the Keychain, which may ask once for permission. Turn this off with `api_fallback: false` if you only want the status line.
+3. **Claude Code itself (opt-in fallback, no token).** With `headless_fallback` on, the background poller runs a tiny `claude -p` call instead of reading the endpoint. Claude Code prints the plan limits in its own `stream-json` output (a `rate_limit_event`), so the plugin reads no credentials at all:
+   - It runs your own Claude Code binary (the session's, from `CLAUDE_CODE_EXECPATH`) with a one-line system prompt, no tools, MCP servers or skills, hooks off and no transcript. That is about 2,000 Haiku input tokens per call.
+   - It polls at most every 10 minutes (5 once usage is elevated), only while Claude Code is active, and backs off when a call reports nothing.
+   - Use it when the status line tap isn't running and you'd rather no plugin read your token.
 
 The cache is account-wide, so several Claude sessions running in parallel all see the shared burn.
 
@@ -108,6 +112,8 @@ The main options are prompted when you enable the plugin and can be changed unde
   "notify": true,
   "api_fallback": true,
   "api_poll_sec": 300,
+  "headless_fallback": false,
+  "headless_poll_sec": 600,
   "remind_every": 15,
   "statusline_segment": "always"
 }
@@ -118,6 +124,7 @@ The less obvious options:
 - **`wrapup_policy`**: `incremental` (the default) hands off early and keeps working in small committed steps, so the remaining budget gets used. `stop` stops starting work at wrap-up.
 - **`auto_commit`**: set it to `false` if Claude must never commit. The hand-off note is still written.
 - **`statusline_segment`**: `always`, `elevated` (show the segment only while usage is elevated) or `never`.
+- **`headless_fallback`**: read the limits from a tiny `claude -p` call instead of the usage endpoint (see [Where the numbers come from](#where-the-numbers-come-from)). `headless_poll_sec` sets how often, halved once usage is elevated.
 
 Set `USAGE_GUARD_DISABLE=1` to switch the plugin off for one shell.
 
@@ -125,9 +132,9 @@ Set `USAGE_GUARD_DISABLE=1` to switch the plugin off for one shell.
 
 Everything the plugin runs, reads, sends and writes:
 
-- **Runs:** `scripts/run.sh`, which starts `scripts/usage_guard.py` with your local Python 3. It also runs read-only `git` commands (`rev-parse`, `status`, `log`) in your project. It installs nothing and downloads no packages.
-- **Network:** one request type only: `GET https://api.anthropic.com/api/oauth/usage`, the endpoint Claude Code's own `/usage` command reads. It is sent only by the fallback poller, in the background, at most every 2.5–5 minutes, and never when the status line tap is feeding data. No other host is ever contacted. There is no telemetry or analytics. Set `api_fallback: false` to make the plugin fully offline.
-- **Credentials:** for that request only, the poller reads Claude Code's existing OAuth access token from Claude Code's own store: `~/.claude/.credentials.json`, the macOS Keychain item `Claude Code-credentials`, or `CLAUDE_CODE_OAUTH_TOKEN`. The token is sent only to `api.anthropic.com`. It is never logged, stored, refreshed or sent anywhere else.
+- **Runs:** `scripts/run.sh`, which starts `scripts/usage_guard.py` with your local Python 3. It also runs read-only `git` commands (`rev-parse`, `status`, `log`) in your project. With `headless_fallback` on, the background poller also runs your own `claude` binary as described above. It installs nothing and downloads no packages.
+- **Network:** one request type only: `GET https://api.anthropic.com/api/oauth/usage`, the endpoint Claude Code's own `/usage` command reads. It is sent only by the fallback poller, in the background, at most every 2.5–5 minutes, and never when the status line tap is feeding data. No other host is ever contacted. There is no telemetry or analytics. Set `api_fallback: false` to make the plugin fully offline. With `headless_fallback` the plugin itself contacts no host; the `claude -p` call is an ordinary Claude Code request.
+- **Credentials:** with `headless_fallback` on, none are read. Otherwise, for the endpoint request only, the poller reads Claude Code's existing OAuth access token from Claude Code's own store: `~/.claude/.credentials.json`, the macOS Keychain item `Claude Code-credentials`, or `CLAUDE_CODE_OAUTH_TOKEN`. The token is sent only to `api.anthropic.com`. It is never logged, stored, refreshed or sent anywhere else.
 - **Reads:** hook input from Claude Code, the tail of the session transcript and the session's task list. These are read only when the limit is hit, to write the emergency snapshot.
 - **Writes, in your project:** only the hand-off file (`HANDOFF.md` by default), and only when the limit is hit or Claude follows the hand-off protocol. Commits happen only when Claude runs the protocol with `auto_commit` on. The plugin never pushes.
 - **Writes, elsewhere:** usage readings and per-session notice state go in the plugin's data directory (`~/.claude/plugins/data/usage-guard-*`). `/usage-guard:setup` edits the `statusLine` entry of `~/.claude/settings.json`, after saving a backup to `settings.json.usage-guard.bak`, and `/usage-guard:setup uninstall` restores it.
@@ -137,11 +144,12 @@ Everything the plugin runs, reads, sends and writes:
 - The fallback endpoint isn't a documented API and may change. The status line feed is official.
 - Readings arrive per response, or every few minutes from the fallback. A single huge response can still overshoot, which is why the burn-rate projection warns early and the emergency snapshot exists.
 - Usage credits: if extra usage is enabled, hitting the limit bills credits rather than stopping you. Claude is told so, and the thresholds stay the same.
+- The headless fallback spends a little of the budget it measures, and needs a Claude Code recent enough to know its flags (`--no-session-persistence`, `--disable-slash-commands`); with an older one, `/usage-guard:status` shows `headless-no-data`.
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v   # 25 tests: parsing, levels, burn rate, hooks, snapshot, setup, fetch
+python3 -m unittest discover -s tests -v   # 29 tests: parsing, levels, burn rate, hooks, snapshot, setup, fetch, headless
 claude plugin validate . --strict
 claude --plugin-dir .                       # try it locally
 ```
