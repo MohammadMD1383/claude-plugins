@@ -63,6 +63,42 @@ class Parsing(unittest.TestCase):
         self.assertAlmostEqual(ug.parse_ts("2025-11-04T04:59:59Z"), 1762232399.0)
         self.assertIsNone(ug.parse_ts("garbage"))
 
+    def test_headless_event_shapes(self):
+        event = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "overageStatus": "rejected", "unifiedWindows": {
+                "five_hour": {"utilization": 0.04, "resetsAt": 1797897000, "status": "allowed"},
+                "seven_day_opus": {"utilization": 0.7, "resetsAt": 1798351200},
+                "seven_day_oauth_apps": {"utilization": 0.9, "resetsAt": 1798351200}}}})
+        text = "\n".join(['{"type":"system","subtype":"init"}', "not json", event, '{"type":"result"}'])
+        w, info = ug.parse_rate_limit_events(text)
+        self.assertEqual(set(w), {"five_hour", "seven_day_opus"})  # utilization is a 0-1 fraction here
+        self.assertAlmostEqual(w["five_hour"][0], 4.0)
+        self.assertEqual(w["five_hour"][1], 1797897000.0)
+        self.assertAlmostEqual(w["seven_day_opus"][0], 70.0)
+        self.assertEqual(info["overageStatus"], "rejected")
+        # Older Claude Code versions send one window per event.
+        legacy = "\n".join(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "rateLimitType": n, "utilization": u, "resetsAt": 1798351200}}) for n, u in (("five_hour", 0.12), ("seven_day", 0.5)))
+        w, _ = ug.parse_rate_limit_events(legacy)
+        self.assertEqual({k: round(v[0]) for k, v in w.items()}, {"five_hour": 12, "seven_day": 50})
+        self.assertEqual(ug.parse_rate_limit_events("")[0], {})
+
+    def test_fallback_source(self):
+        keys = ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+        saved = {k: os.environ.pop(k, None) for k in keys}
+        try:
+            self.assertEqual(ug.fallback_source(CFG), "api")
+            self.assertEqual(ug.fallback_source(dict(CFG, headless_fallback=True)), "headless")
+            self.assertEqual(ug.fallback_source(dict(CFG, headless_fallback=True, api_fallback=False)), "headless")
+            self.assertIsNone(ug.fallback_source(dict(CFG, api_fallback=False)))
+            os.environ["CLAUDE_CODE_USE_BEDROCK"] = "1"
+            self.assertIsNone(ug.fallback_source(dict(CFG, headless_fallback=True)))
+        finally:
+            for k in keys:
+                os.environ.pop(k, None)
+                if saved[k] is not None:
+                    os.environ[k] = saved[k]
+
 
 class Levels(unittest.TestCase):
     def test_thresholds(self):
@@ -375,6 +411,83 @@ class Fetch(unittest.TestCase):
         finally:
             FakeUsage.status = 200
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+# Stands in for the claude binary: answers --version, logs how it was called, prints stream-json.
+FAKE_CLAUDE = r'''import json, os, sys
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("9.9.9 (Claude Code)")
+    sys.exit(0)
+with open(os.environ["FAKE_CLAUDE_LOG"], "w") as f:
+    json.dump({"args": args, "disable": os.environ.get("USAGE_GUARD_DISABLE")}, f)
+print(json.dumps({"type": "system", "subtype": "init", "apiKeySource": "none"}))
+if not os.environ.get("FAKE_NO_EVENT"):
+    resets = int(os.environ["FAKE_RESETS"])
+    print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+        "status": "allowed_warning", "overageStatus": "allowed", "unifiedWindows": {
+            "five_hour": {"utilization": 0.91, "resetsAt": resets, "status": "allowed_warning"},
+            "seven_day": {"utilization": 0.3, "resetsAt": resets + 86400, "status": "allowed"}}}}))
+print(json.dumps({"type": "result", "subtype": "success", "result": "ok"}))
+'''
+
+
+class HeadlessFetch(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.home = os.path.join(self.tmp, "claude")
+        self.data = os.path.join(self.tmp, "d")
+        os.makedirs(self.home)
+        with open(os.path.join(self.home, "usage-guard.json"), "w") as f:
+            json.dump({"headless_fallback": True}, f)
+        if os.name == "nt":
+            script = os.path.join(self.tmp, "fake_claude.py")
+            with open(script, "w") as f:
+                f.write(FAKE_CLAUDE)
+            exe = os.path.join(self.tmp, "claude.cmd")
+            with open(exe, "w") as f:
+                f.write('@"%s" "%s" %%*\n' % (sys.executable, script))
+        else:
+            exe = os.path.join(self.tmp, "claude")
+            with open(exe, "w") as f:
+                f.write("#!%s\n%s" % (sys.executable, FAKE_CLAUDE))
+            os.chmod(exe, 0o755)
+        self.log = os.path.join(self.tmp, "fake.json")
+        self.env = dict(os.environ, CLAUDE_PLUGIN_DATA=self.data, CLAUDE_CONFIG_DIR=self.home, CLAUDE_CODE_EXECPATH=exe,
+                        FAKE_CLAUDE_LOG=self.log, FAKE_RESETS=str(int(time.time()) + 3600), USAGE_GUARD_DEBUG="1")
+        for k in list(self.env):
+            if k.startswith("CLAUDE_PLUGIN_OPTION_") or k in ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"):
+                del self.env[k]
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def fetch(self):
+        subprocess.run([sys.executable, SCRIPT, "fetch"], env=self.env, check=True, timeout=60)
+        return load(os.path.join(self.data, "usage.json"))
+
+    def test_reads_limits_without_credentials(self):
+        state = self.fetch()
+        self.assertAlmostEqual(state["windows"]["five_hour"]["pct"], 91.0)
+        self.assertEqual(state["windows"]["five_hour"]["src"], "headless")
+        self.assertAlmostEqual(state["windows"]["seven_day"]["pct"], 30.0)
+        self.assertEqual(state["api"]["source"], "headless")
+        self.assertIsNone(state["api"]["err"])
+        self.assertTrue(state["extra_usage"]["is_enabled"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".credentials.json")))
+        call = load(self.log)
+        # The nested session runs without hooks or a transcript, with this plugin switched off.
+        self.assertIn("--no-session-persistence", call["args"])
+        self.assertIn("disableAllHooks", " ".join(call["args"]))
+        self.assertEqual(call["disable"], "1")
+        self.assertIn("haiku", call["args"])
+
+    def test_no_data_backs_off(self):
+        self.env["FAKE_NO_EVENT"] = "1"
+        state = self.fetch()
+        self.assertEqual(state["api"]["err"], "headless-no-data")
+        self.assertGreaterEqual(state["api"]["next_t"], time.time() + 1100)  # 600 s poll, doubled once
+        self.assertEqual(state["windows"], {})
 
 
 if __name__ == "__main__":

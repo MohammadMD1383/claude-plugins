@@ -5,7 +5,8 @@ One self-contained, stdlib-only script that serves every entry point:
 
   hook <Event>          Claude Code hook handler (reads hook JSON on stdin)
   statusline            status line command: records rate_limits, prints a segment
-  fetch                 background poll of the usage endpoint (fallback source)
+  fetch                 background poll of the usage endpoint, or of a tiny headless
+                        `claude -p` call with headless_fallback (fallback sources)
   status                human-readable report
   install-statusline    tap the status line feed (wraps any existing status line)
   uninstall-statusline  restore the previous status line
@@ -20,7 +21,7 @@ import os
 import sys
 import time
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 
 OK, NOTICE, WRAPUP, CRITICAL = 0, 1, 2, 3
 LEVEL_NAMES = ("ok", "notice", "wrap-up", "critical")
@@ -52,6 +53,10 @@ DEFAULTS = {
     "notify": True,
     "api_fallback": True,
     "api_poll_sec": 300,
+    # Instead of the endpoint, ask Claude Code itself: a tiny `claude -p` call reports the
+    # limits in its output. No token is read; each poll costs about 2,000 Haiku input tokens.
+    "headless_fallback": False,
+    "headless_poll_sec": 600,
     "remind_every": 15,
     "resume_hint_days": 3,
     "statusline_segment": "always",  # always | elevated | never
@@ -76,6 +81,19 @@ SNAP_END = "<!-- usage-guard:auto:end -->"
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 STATUSLINE_FRESH_SEC = 180
+
+# Headless source: `claude -p --output-format stream-json --verbose` prints a rate_limit_event
+# with the plan limits. The other flags keep the call at about 2,000 input tokens (one-line
+# system prompt, no tools, MCP servers or skills), turn hooks off (so this plugin can't
+# trigger itself) and write no transcript.
+HEADLESS_ARGS = ["-p", "reply with just: ok", "--model", "haiku", "--effort", "low",
+                 "--output-format", "stream-json", "--verbose",
+                 "--system-prompt", "Reply with ok.", "--tools", "", "--strict-mcp-config",
+                 "--disable-slash-commands", "--no-session-persistence",
+                 "--settings", '{"disableAllHooks":true}']
+HEADLESS_TIMEOUT = 50  # below the 60 s fetch lock, so two fetches never overlap
+# Windows: CREATE_NO_WINDOW (no console flashes up) | CREATE_NEW_PROCESS_GROUP.
+NO_WINDOW = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {}
 
 
 # --------------------------------------------------------------------------- #
@@ -206,13 +224,13 @@ class Locked:
                 pass
 
 
-def run(cmd, cwd=None, timeout=3, input_text=None, shell=False):
+def run(cmd, cwd=None, timeout=3, input_text=None, shell=False, **extra):
     import subprocess
 
     try:
         p = subprocess.run(
             cmd, cwd=cwd, input=input_text, shell=shell, timeout=timeout,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True, **extra
         )
         return p.returncode, p.stdout
     except Exception:
@@ -574,12 +592,22 @@ def read_token():
     return os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or None
 
 
+def fallback_source(cfg):
+    """The background source to poll while the status line feed isn't live, or None."""
+    if not api_allowed():
+        return None  # Bedrock, Vertex, Foundry and custom base URLs report no plan limits
+    if cfg["headless_fallback"]:
+        return "headless"
+    return "api" if cfg["api_fallback"] else None
+
+
 def maybe_spawn_fetch(state, cfg, now, level):
-    if not cfg["api_fallback"] or not api_allowed():
+    source = fallback_source(cfg)
+    if not source:
         return
     if now - state.get("statusline_t", 0) < STATUSLINE_FRESH_SEC:
         return  # the status line feed is live and authoritative
-    if now < state["api"].get("next_t", 0):
+    if state["api"].get("source", "api") == source and now < state["api"].get("next_t", 0):
         return
     lock = os.path.join(data_dir(), "fetch.lock")
     try:
@@ -596,58 +624,136 @@ def maybe_spawn_fetch(state, cfg, now, level):
                   "stderr": subprocess.DEVNULL, "close_fds": True}
         if os.name == "posix":
             kwargs["start_new_session"] = True
+        kwargs.update(NO_WINDOW)
         env = dict(os.environ, CLAUDE_PLUGIN_DATA=data_dir(), USAGE_GUARD_LEVEL=str(level))
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "fetch"], env=env, **kwargs)
     except Exception:
         pass
 
 
-def cmd_fetch():
+def fetch_api(now, poll):
+    """One read of the usage endpoint: (result, windows, extra_usage)."""
     import urllib.error
     import urllib.request
 
-    now = time.time()
-    cfg = load_config()
-    elevated = os.environ.get("USAGE_GUARD_LEVEL", "0") not in ("", "0")
-    poll = max(60.0, cfg["api_poll_sec"] / 2.0 if elevated else cfg["api_poll_sec"])
-    result, windows, extra = {}, {}, None
     token = read_token() if api_allowed() else None
     if not token:
-        result = {"err": "no-credentials", "next_t": now + 1800}
-    else:
-        req = urllib.request.Request(os.environ.get("USAGE_GUARD_USAGE_URL", USAGE_URL), headers={
-            "Authorization": "Bearer " + token,
-            "anthropic-beta": "oauth-2025-04-20",
-            "Accept": "application/json",
-            "User-Agent": "usage-guard/" + VERSION,
-        })
+        return {"err": "no-credentials", "next_t": now + 1800}, {}, None
+    req = urllib.request.Request(os.environ.get("USAGE_GUARD_USAGE_URL", USAGE_URL), headers={
+        "Authorization": "Bearer " + token,
+        "anthropic-beta": "oauth-2025-04-20",
+        "Accept": "application/json",
+        "User-Agent": "usage-guard/" + VERSION,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        extra = None
+        if isinstance(body.get("extra_usage"), dict):
+            extra = {"is_enabled": bool(body["extra_usage"].get("is_enabled"))}
+        return {"err": None, "ok_t": now, "fails": 0, "next_t": now + poll}, extract_windows(body), extra
+    except urllib.error.HTTPError as e:
+        fails = load_usage()["api"].get("fails", 0) + 1
+        wait = poll * (2 ** min(fails, 4))
+        if e.code == 429:
+            try:
+                wait = max(wait, float(e.headers.get("retry-after") or 0))
+            except ValueError:
+                pass
+        elif e.code in (401, 403):
+            wait = 1800
+        return {"err": "http-%d" % e.code, "fails": fails, "next_t": now + min(wait, 3600)}, {}, None
+    except Exception as e:
+        fails = load_usage()["api"].get("fails", 0) + 1
+        return {"err": type(e).__name__, "fails": fails, "next_t": now + min(poll * 2 ** min(fails, 4), 3600)}, {}, None
+
+
+def claude_binary():
+    """The Claude Code executable for the headless source. CLAUDE_CODE_EXECPATH, which Claude
+    Code sets for the commands it runs, is the session's own binary but can also be node, so
+    each candidate must answer --version as Claude Code."""
+    import shutil
+
+    home_bin = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe" if os.name == "nt" else "claude")
+    tried = set()
+    for path in (os.environ.get("CLAUDE_CODE_EXECPATH"), shutil.which("claude"), home_bin):
+        if not path or path in tried or not os.path.isfile(path):
+            continue
+        tried.add(path)
+        code, out = run([path, "--version"], timeout=15, **NO_WINDOW)
+        if code == 0 and "Claude Code" in out:
+            return path
+    return None
+
+
+def parse_rate_limit_events(text):
+    """({window: (pct, resets_at)}, last rate_limit_info) from `claude -p` stream-json output.
+    Utilization there is a 0-1 fraction; older versions send one window per event."""
+    windows, last = {}, None
+    for line in (text or "").splitlines():
+        if '"rate_limit_event"' not in line:
+            continue
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            windows = extract_windows(body)
-            if isinstance(body.get("extra_usage"), dict):
-                extra = {"is_enabled": bool(body["extra_usage"].get("is_enabled"))}
-            result = {"err": None, "ok_t": now, "fails": 0, "next_t": now + poll}
-        except urllib.error.HTTPError as e:
-            fails = load_usage()["api"].get("fails", 0) + 1
-            wait = poll * (2 ** min(fails, 4))
-            if e.code == 429:
-                try:
-                    wait = max(wait, float(e.headers.get("retry-after") or 0))
-                except ValueError:
-                    pass
-            elif e.code in (401, 403):
-                wait = 1800
-            result = {"err": "http-%d" % e.code, "fails": fails, "next_t": now + min(wait, 3600)}
-        except Exception as e:
-            fails = load_usage()["api"].get("fails", 0) + 1
-            result = {"err": type(e).__name__, "fails": fails, "next_t": now + min(poll * 2 ** min(fails, 4), 3600)}
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        info = ev.get("rate_limit_info") if isinstance(ev, dict) and ev.get("type") == "rate_limit_event" else None
+        if not isinstance(info, dict):
+            continue
+        last = info
+        unified = info.get("unifiedWindows")
+        items = unified.items() if isinstance(unified, dict) else [(info.get("rateLimitType"), info)]
+        for name, w in items:
+            if not name or name in IGNORED_API_KEYS or not isinstance(w, dict):
+                continue
+            u = w.get("utilization")
+            if isinstance(u, (int, float)):
+                windows[name] = (float(u) * 100.0, parse_ts(w.get("resetsAt")))
+    return windows, last
+
+
+def fetch_headless(now, poll):
+    """One headless `claude -p` call: (result, windows, extra_usage). Reads no credentials:
+    Claude Code itself reports the limits of the account it is logged in with."""
+    import subprocess
+    import tempfile
+
+    fails = load_usage()["api"].get("fails", 0) + 1
+    backoff = now + min(poll * 2 ** min(fails, 4), 3600)
+    exe = claude_binary()
+    if not exe:
+        return {"err": "no-claude-binary", "fails": fails, "next_t": now + 1800}, {}, None
+    try:
+        p = subprocess.run(
+            [exe] + HEADLESS_ARGS, cwd=tempfile.gettempdir(), timeout=HEADLESS_TIMEOUT,
+            env=dict(os.environ, USAGE_GUARD_DISABLE="1"), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace", **NO_WINDOW)
+        windows, info = parse_rate_limit_events(p.stdout)
+    except Exception as e:
+        return {"err": "headless-" + type(e).__name__, "fails": fails, "next_t": backoff}, {}, None
+    if not windows:  # not logged in to a subscription, offline, or a Claude Code without these flags
+        return {"err": "headless-no-data", "fails": fails, "next_t": backoff}, {}, None
+    extra = None
+    if info.get("overageStatus"):
+        extra = {"is_enabled": info["overageStatus"] in ("allowed", "allowed_warning")}
+    return {"err": None, "ok_t": now, "fails": 0, "next_t": now + poll}, windows, extra
+
+
+def cmd_fetch():
+    now = time.time()
+    cfg = load_config()
+    source = "headless" if cfg["headless_fallback"] else "api"
+    elevated = os.environ.get("USAGE_GUARD_LEVEL", "0") not in ("", "0")
+    base = cfg["headless_poll_sec"] if source == "headless" else cfg["api_poll_sec"]
+    poll = max(60.0, base / 2.0 if elevated else base)
+    result, windows, extra = (fetch_headless if source == "headless" else fetch_api)(now, poll)
+    result["source"] = source
     path = usage_path()
     with Locked(path):
         state = load_usage()
         state["api"].update(result, last_t=now)
         if windows:
-            ingest(state, windows, "api", now)
+            ingest(state, windows, source, now)
         if extra is not None:
             state["extra_usage"] = extra
         write_json(path, state)
@@ -1150,7 +1256,8 @@ def cmd_status():
     print("usage-guard %s — overall: %s%s" % (VERSION, LEVEL_NAMES[a["level"]], "" if cfg["enabled"] else " (disabled)"))
     if not a["windows"]:
         print("  No limit data yet. Subscription limits appear after the first response once the status line")
-        print("  tap is installed (/usage-guard:setup), or via the usage endpoint fallback.")
+        print("  tap is installed (/usage-guard:setup), or via the background fallback (usage endpoint, or")
+        print("  a headless check with headless_fallback).")
     for w in a["windows"]:
         rate = ("%.1f%%/h" % (w["rate"] * 60)) if w["rate"] is not None else "n/a"
         eta = fmt_dur(w["eta"]) if w["eta"] is not None else "n/a"
@@ -1161,8 +1268,9 @@ def cmd_status():
     print("  status line tap: %s" % ("last seen %s ago" % fmt_dur((now - sl) / 60.0) if sl else "not seen (run /usage-guard:setup)"))
     api = state.get("api") or {}
     if api.get("last_t"):
-        print("  usage endpoint: last try %s ago, %s" % (fmt_dur((now - api["last_t"]) / 60.0),
-                                                       "ok" if not api.get("err") else "error: " + str(api["err"])))
+        print("  %s: last try %s ago, %s" % (
+            "headless check" if api.get("source") == "headless" else "usage endpoint",
+            fmt_dur((now - api["last_t"]) / 60.0), "ok" if not api.get("err") else "error: " + str(api["err"])))
     print("  thresholds: notice %g%% / wrap-up %g%% / critical %g%%; hand-off file: %s" % (
         cfg["notice_pct"], cfg["wrapup_pct"], cfg["critical_pct"], cfg["handoff_file"]))
     if state.get("limit_hit"):
