@@ -13,14 +13,17 @@ const PLAN = {
   next_step: 'Open src/print.ts',
 }
 
+// What a compaction leaves; Claude Code refuses an empty conversation.
+const SUMMARY = [{ role: 'user' as const, text: 'summary', toolUses: [] }]
+
 type World = {
   tokens: number | undefined
-  compact: () => { messages: []; tokensBefore?: number; tokensAfter?: number } | { skip: string } | { deny: string }
+  compact: () => { messages: typeof SUMMARY; tokensBefore?: number; tokensAfter?: number } | { skip: string } | { deny: string }
 }
 
 /** Claude Code's side: what the mod asked for, and answers the test can change. */
 function world(on: On) {
-  const w: World = { tokens: 100_000, compact: () => ({ messages: [], tokensBefore: 142_000, tokensAfter: 18_000 }) }
+  const w: World = { tokens: 100_000, compact: () => ({ messages: SUMMARY, tokensBefore: 142_000, tokensAfter: 18_000 }) }
   const seen = { compactions: [] as string[], prompts: [] as string[], contexts: [] as (readonly string[])[], logs: [] as string[], tools: [] as string[] }
   const clock = mock.clock(on)
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
@@ -179,6 +182,31 @@ describe('compacting', () => {
     expect(seen.logs[0]).toContain('a hook said no')
     expect(seen.prompts[0]).toContain('did not happen')
     expect(seen.prompts[0]).toContain('Open src/print.ts')
+  })
+
+  test('a turn that got in first only delays it', async ($, on) => {
+    const { w, seen, clock } = world(on)
+    const succeed = w.compact
+    w.compact = () => ({ deny: 'a turn is running' })
+    await call($)
+    await end($)
+    expect(seen.prompts).toHaveLength(0)
+    w.compact = succeed
+    await clock.advance(1_000)
+    expect(seen.compactions).toHaveLength(2)
+    expect(seen.prompts[0]).toContain('Open src/print.ts')
+    await end($)
+    expect(seen.compactions).toHaveLength(2)
+  })
+
+  test('/compact that runs first uses the plan, and nothing is compacted twice', async ($, on) => {
+    const { seen } = world(on)
+    await call($)
+    await $.session.compact({ trigger: 'manual', instructions: 'keep the API notes', messages: SUMMARY } as never)
+    expect(seen.compactions[0]).toContain('keep the API notes')
+    expect(seen.compactions[0]).toContain('Never touch src/legacy')
+    await end($)
+    expect(seen.compactions).toHaveLength(1)
   })
 
   test('/clear forgets the plan and registers the tool again', async ($, on) => {
