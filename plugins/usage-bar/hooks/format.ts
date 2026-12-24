@@ -93,7 +93,7 @@ function percent(p: number): string {
   return `${Math.round(p)}%`
 }
 
-/** The standard context window, for a subagent on another model than the main thread. */
+/** The window assumed for a subagent on another model when Claude Code doesn't tell its size. */
 export const STANDARD_WINDOW = 200_000
 export const MAX_AGENTS = 16
 
@@ -106,8 +106,10 @@ export function contextTokens(u: {
   return u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
 }
 
-/** A subagent on the main thread's model shares its window; any other gets the standard one. */
-export function agentWindow(model: string | undefined, s: UsageBarSnapshot | null): number {
+/** The subagent's own window; else the main thread's if they share a model; else the standard one. */
+export function agentWindow(agent: UsageBarAgent | undefined, s: UsageBarSnapshot | null): number {
+  if (agent?.window) return agent.window
+  const model = agent?.model
   if (s && s.window > 0 && (model === undefined || model === s.model)) return s.window
   return STANDARD_WINDOW
 }
@@ -135,7 +137,7 @@ export function segments(s: UsageBarSnapshot | null, now: number, o: Options, vi
 
   if (o.show_context) {
     const inAgent = view.agentId !== undefined
-    const window = inAgent ? agentWindow(view.agent?.model, s) : s.window
+    const window = inAgent ? agentWindow(view.agent, s) : s.window
     const used = inAgent ? view.agent?.tokens : s.tokens
     if (window > 0) {
       const pct = !inAgent && s.percent !== undefined ? s.percent : used !== undefined ? (used / window) * 100 : undefined

@@ -17,7 +17,7 @@
 
 The labels and track are dim. A section turns **yellow** from 70% and **red** from 90%. Both thresholds can be changed.
 
-This is a **mod**: a plugin of function hooks that draws into Claude Code's own interface. It needs Claude Code 2.1.288 or later. It runs no scripts, makes no network calls and adds nothing to Claude's context.
+This is a **mod**: a plugin of function hooks that draws into Claude Code's own interface. It needs Claude Code 2.1.288 or later, and works in the terminal, the Code tab of the Claude Desktop app (not in its WSL sessions) and the VS Code extension 2.1.299 or later. It runs no scripts, makes no network calls and adds nothing to Claude's context.
 
 ## Install
 
@@ -30,8 +30,8 @@ This is a **mod**: a plugin of function hooks that draws into Claude Code's own 
 
 Everything comes from Claude Code itself. The mod doesn't poll or send any requests.
 
-- **Context** updates after every model request, so it moves with each tool call during a long turn, not only when the turn ends. Claude Code only knows the size when a response finishes, so this is as live as it gets. Each subagent's context is tracked the same way. A subagent on the main model shares its window; one on another model is shown against the standard 200k window.
-- **Limits** arrive with each response, and also mid-turn whenever a window moves by a whole point. They appear only on Pro and Max plans, after the first response of the session. With an API key, Bedrock or Vertex, only `ctx` is shown.
+- **Context** updates after every model request, so it moves with each tool call during a long turn, not only when the turn ends. Claude Code only knows the size when a response finishes, so this is as live as it gets. Each subagent's context is tracked the same way. Each is shown against its own model's window.
+- **Limits** arrive with each response, and also mid-turn whenever a window moves by a whole point. They appear only on Pro, Max and Ultra plans, after the first response of the session. With an API key, Bedrock or Vertex, only `ctx` is shown.
 - **Reset countdowns** are relative (`42m`, `2h14m`, `3d4h`), so they're right in any time zone. They update every 30 seconds, also while you're idle.
 - **Resets while idle:** when a window's reset time passes with no new response, the bar resets it on its own. The 5-hour window drops to `0%` with no countdown, because a new window only starts with your next message. The weekly window drops to `0%` and counts down to the same time next week.
 - **Other sessions:** usage from Claude on other devices or sessions shows up with this session's next response, not while it's idle.
@@ -49,7 +49,7 @@ Change these in `/config`, or under `pluginConfigs` in `settings.json`. Every se
 | `show_weekly` | `true` | Show the weekly limit section. |
 | `show_reset` | `true` | Show reset countdowns. |
 | `show_meters` | `true` | Show the small meter beside each value. |
-| `placement` | `above-prompt` | `above-prompt` gives the bar its own line above the input. `footer` appends a compact, dim version to the hint line under the input (`? for shortcuts · ctx 84k/200k · 5h 31% ↻ 2h14m`). The footer is drawn only in the terminal and always shows the main conversation's context. |
+| `placement` | `above-prompt` | `above-prompt` gives the bar its own line above the input. `footer` appends a compact, dim version to the hint line under the input (`? for shortcuts · ctx 84k/200k · 5h 31% ↻ 2h14m`). The footer always shows the main conversation's context. Only the terminal can draw it, so the Claude Desktop app and VS Code show the bar above the prompt instead. |
 | `warn_pct` | `70` | The percentage at which a section turns yellow. |
 | `critical_pct` | `90` | The percentage at which a section turns red. |
 
@@ -65,7 +65,7 @@ Example, to show only the limits, without meters:
 }
 ```
 
-To hide the bar for a moment, collapse the band with `ctrl+x ctrl+a`.
+To hide the bar for a moment in the terminal, collapse the band with `ctrl+x ctrl+a`.
 
 ## Works well with
 

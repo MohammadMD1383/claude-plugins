@@ -4,6 +4,7 @@
 One self-contained, stdlib-only script that serves every entry point:
 
   hook <Event>          Claude Code hook handler (reads hook JSON on stdin)
+  measure               limits the plugin's hooks module read in-session (JSON on stdin)
   statusline            status line command: records rate_limits, prints a segment
   fetch                 background poll of the usage endpoint (fallback source)
   status                human-readable report
@@ -20,7 +21,7 @@ import os
 import sys
 import time
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 
 OK, NOTICE, WRAPUP, CRITICAL = 0, 1, 2, 3
 LEVEL_NAMES = ("ok", "notice", "wrap-up", "critical")
@@ -65,17 +66,22 @@ WINDOW_LABELS = {
     "seven_day": "weekly",
     "seven_day_opus": "weekly Opus",
     "seven_day_sonnet": "weekly Sonnet",
+    "seven_day_haiku": "weekly Haiku",
+    "seven_day_fable": "weekly Fable",
     "spend_limit": "spend",
 }
 # Windows that only apply to one model family: switching models escapes them.
-MODEL_SCOPED = {"seven_day_opus": "opus", "seven_day_sonnet": "sonnet"}
-IGNORED_API_KEYS = {"extra_usage", "seven_day_oauth_apps"}
+MODEL_SCOPED = {"seven_day_" + f: f for f in ("opus", "sonnet", "haiku", "fable")}
+# The endpoint also reports windows of other products (seven_day_cowork, ...).
+# Those never stop Claude Code, so only the windows named above count.
 
 SNAP_START = "<!-- usage-guard:auto:start -->"
 SNAP_END = "<!-- usage-guard:auto:end -->"
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 STATUSLINE_FRESH_SEC = 180
+# The in-session feed only speaks when a figure moves, so it stays good for longer.
+MEASURE_FRESH_SEC = 900
 
 
 # --------------------------------------------------------------------------- #
@@ -279,7 +285,7 @@ def extract_windows(obj):
     if not isinstance(obj, dict):
         return out
     for name, w in obj.items():
-        if name in IGNORED_API_KEYS or not isinstance(w, dict):
+        if name not in WINDOW_LABELS or not isinstance(w, dict):
             continue
         pct = w.get("used_percentage", w.get("utilization"))
         if not isinstance(pct, (int, float)):
@@ -376,7 +382,10 @@ def assess(state, cfg, now, model=None):
         pct = float(w.get("pct", 0))
         estimated = False
         if rate and 90 < age < 1200:
-            pct = min(100.0, pct + rate * age / 60.0)
+            grown = rate * age / 60.0
+            if w.get("src") == "session":
+                grown = min(grown, 1.0)  # that feed reports every whole point
+            pct = min(100.0, pct + grown)
             estimated = True
         eta = (100.0 - pct) / rate if rate and rate > 0.005 and pct < 100 else None
         ttr = (resets - now) / 60.0 if resets else None
@@ -579,6 +588,8 @@ def maybe_spawn_fetch(state, cfg, now, level):
         return
     if now - state.get("statusline_t", 0) < STATUSLINE_FRESH_SEC:
         return  # the status line feed is live and authoritative
+    if now - state.get("measure_t", 0) < MEASURE_FRESH_SEC:
+        return  # so is Claude Code's own in-session feed
     if now < state["api"].get("next_t", 0):
         return
     lock = os.path.join(data_dir(), "fetch.lock")
@@ -947,8 +958,8 @@ def session_start(data, ss, a, cfg, cwd, now, state):
             open(flag, "w").close()
         except OSError:
             pass
-        out["systemMessage"] = ("usage-guard is active. For live, per-response limit data run "
-                                "/usage-guard:setup (taps your status line; keeps any existing one).")
+        out["systemMessage"] = ("usage-guard is active. To also show your limits in the terminal's status line, "
+                                "run /usage-guard:setup (keeps any existing one).")
     cleanup_sessions(now)
     return out or None
 
@@ -1027,6 +1038,23 @@ def segment(a, now, mode):
                 s += " ⟳%s" % fmt_dur(w["ttr"])
         parts.append("%s%s\033[0m" % (COLORS[w["level"]], s))
     return " · ".join(parts)
+
+
+def cmd_measure():
+    """Record limits read inside the session, on every surface (Desktop has no status line)."""
+    data = json.loads(sys.stdin.read() or "{}")
+    windows = {l["kind"]: (float(l["percentUsed"]), parse_ts(l.get("resetsAt")))
+               for l in data.get("rateLimits") or []
+               if l.get("kind") in WINDOW_LABELS and isinstance(l.get("percentUsed"), (int, float))}
+    if not windows:
+        return
+    now = time.time()
+    path = usage_path()
+    with Locked(path):
+        state = load_usage()
+        ingest(state, windows, "session", now)
+        state["measure_t"] = now
+        write_json(path, state)
 
 
 def cmd_statusline():
@@ -1149,16 +1177,17 @@ def cmd_status():
     a = assess(state, cfg, now)
     print("usage-guard %s — overall: %s%s" % (VERSION, LEVEL_NAMES[a["level"]], "" if cfg["enabled"] else " (disabled)"))
     if not a["windows"]:
-        print("  No limit data yet. Subscription limits appear after the first response once the status line")
-        print("  tap is installed (/usage-guard:setup), or via the usage endpoint fallback.")
+        print("  No limit data yet. Subscription limits appear after the first response.")
     for w in a["windows"]:
         rate = ("%.1f%%/h" % (w["rate"] * 60)) if w["rate"] is not None else "n/a"
         eta = fmt_dur(w["eta"]) if w["eta"] is not None else "n/a"
         reset = ("%s (in %s)" % (fmt_clock(w["resets_at"], now), fmt_dur(w["ttr"]))) if w["resets_at"] else "n/a"
         print("  %-14s %5.1f%%  level=%-8s burn=%-9s to-limit=%-7s resets=%s  [%s, %s old]" % (
             w["label"], w["pct"], LEVEL_NAMES[w["level"]], rate, eta, reset, w["src"], fmt_dur(w["age"] / 60.0)))
+    mt = state.get("measure_t")
+    print("  in-session feed: %s" % ("last reading %s ago" % fmt_dur((now - mt) / 60.0) if mt else "no reading yet"))
     sl = state.get("statusline_t")
-    print("  status line tap: %s" % ("last seen %s ago" % fmt_dur((now - sl) / 60.0) if sl else "not seen (run /usage-guard:setup)"))
+    print("  status line tap: %s" % ("last seen %s ago" % fmt_dur((now - sl) / 60.0) if sl else "not installed (optional, /usage-guard:setup)"))
     api = state.get("api") or {}
     if api.get("last_t"):
         print("  usage endpoint: last try %s ago, %s" % (fmt_dur((now - api["last_t"]) / 60.0),
@@ -1180,6 +1209,8 @@ def main(argv):
     cmd = args[0] if args else "status"
     if cmd == "hook":
         cmd_hook(args[1] if len(args) > 1 else "")
+    elif cmd == "measure":
+        cmd_measure()
     elif cmd == "statusline":
         cmd_statusline()
     elif cmd == "fetch":

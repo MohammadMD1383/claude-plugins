@@ -27,7 +27,7 @@ And for the 40-minute shell job you cannot ask Claude about, because asking cost
   ✓ ━━━━━━━━━━━━━━━━━━━━━━━━ 240/240 ✓  screenshots · done in 41m
 ```
 
-This is a **mod**: a plugin of function hooks that draws into Claude Code's own interface. It needs Claude Code 2.1.291 or later. Claude's bar needs nothing else. Background jobs need `python3` (standard library only) and run a small helper process for the session; turn them off with `watch_jobs`. No network port is opened.
+This is a **mod**: a plugin of function hooks that draws into Claude Code's own interface. It needs Claude Code 2.1.291 or later, and works in the terminal, the Code tab of the Claude Desktop app (not in its WSL sessions) and the VS Code extension 2.1.299 or later. Claude's bar needs nothing else. Background jobs need `python3` (standard library only) and run a small helper process for the session; turn them off with `watch_jobs`. No network port is opened.
 
 ## Install
 
@@ -61,7 +61,7 @@ pbar set deploy 9/12                              # or: pbar set deploy 75%
 pbar done deploy                                  # or: pbar fail deploy --msg "exit 2"
 ```
 
-Inside Claude Code's shell `pbar` is already on `PATH`. Claude is told to wrap commands that will take more than a couple of minutes in `pbar run` and run them in the background, so the bar appears without you asking. From a terminal of your own, `pbar` finds the newest running session by itself (`bin/pbar` is in the plugin's folder).
+Inside Claude Code's shell `pbar` is already on `PATH`. Claude is told to wrap commands that will take more than a couple of minutes in `pbar run` and run them in the background, so the bar appears without you asking. From a terminal of your own, `pbar` finds the newest running session by itself (`scripts/pbar` is in the plugin's folder).
 
 What `pbar run` follows, in order:
 
@@ -114,7 +114,7 @@ For Claude's bar, the estimate is the speed its reported percentage has moved si
 
 - The next prompt you send clears a bar that reached 100%. A bar left unfinished stays, since the next prompt is usually the same task.
 - `✕` (shown when Claude is not working) hides the bar until Claude's next report.
-- `/clear` empties it. To collapse the band for a moment, use `ctrl+x ctrl+a`.
+- `/clear` empties it. To collapse the band for a moment in the terminal, use `ctrl+x ctrl+a`.
 
 ## Configuration
 
@@ -160,7 +160,7 @@ Layout:
 - `hooks/register.tsx` holds the hooks. `session.start` registers the tools, starts the hub and a 2-second clock that only runs while a task or job is unfinished (and checks that each job's process is still there), `tool.call` serves them, `tool.describe` and `tool.check` keep it listed and unprompted, `prompt.compose` adds the instruction, and `ui.render` draws the `AbovePrompt` band.
 - `hooks/format.ts` holds the pure logic for Claude's bar: validating a report, durations, the estimate, the layout.
 - `hooks/jobs.ts` holds the pure logic for jobs: reading a message, stalls, rows, what to announce.
-- `bin/pbar` is the CLI and, as `pbar hub`, the socket listener the mod keeps alive with `$.process.spawn`; its output is the mod's input.
+- `scripts/pbar` is the CLI and, as `pbar hub`, the socket listener the mod keeps alive with `$.process.spawn`; its output is the mod's input.
 - `types/index.d.ts` is the session-state contract.
 
 ## License

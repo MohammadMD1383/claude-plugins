@@ -136,7 +136,7 @@ async function startHub($: EngineInterface, o: Options) {
   const id = await $.session.id()
   const tmp = ((await $.env.get('TMPDIR')) ?? '/tmp').replace(/\/$/, '')
   const sock = `${tmp}/pbar-${id.slice(0, 8)}.sock`
-  const bin = `${$.plugin.root}/bin`
+  const bin = `${$.plugin.root}/scripts`
   await $.env.set('PROGRESS_BAR_SOCK', sock)
   await $.env.set('PATH', `${bin}:${(await $.env.get('PATH')) ?? ''}`)
 
@@ -277,7 +277,7 @@ export const register: Register = (on, options) => {
       if (e.surfaces.length === 0) return composed
       const added = [{ id: 'progress-bar:report', text: instructions(TOOL), scope: 'session' as const }]
       if (o.watch_jobs) {
-        added.push({ id: 'progress-bar:jobs', text: jobInstructions(STATUS_TOOL, `${$.plugin.root}/bin`), scope: 'session' as const })
+        added.push({ id: 'progress-bar:jobs', text: jobInstructions(STATUS_TOOL, `${$.plugin.root}/scripts`), scope: 'session' as const })
       }
       return { ...composed, sections: [...composed.sections, ...added] }
     })

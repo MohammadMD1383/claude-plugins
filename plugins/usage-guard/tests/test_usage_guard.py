@@ -52,6 +52,7 @@ class Parsing(unittest.TestCase):
             "five_hour": {"utilization": 6.0, "resets_at": "2025-11-04T04:59:59.943648+00:00"},
             "seven_day_opus": {"utilization": 0.0, "resets_at": None},
             "seven_day_oauth_apps": None,
+            "seven_day_cowork": {"utilization": 100.0, "resets_at": None},
             "extra_usage": {"is_enabled": True, "utilization": 12.0},
         })
         self.assertEqual(set(w), {"five_hour", "seven_day_opus"})
@@ -101,6 +102,12 @@ class Levels(unittest.TestCase):
         # Burning faster than the reset arrives: hand off.
         self.assertEqual(assessment(97, resets_in_min=20, rate=1.0)["level"], ug.WRAPUP)
         self.assertEqual(assessment(99, resets_in_min=20, rate=1.0)["level"], ug.CRITICAL)
+
+    def test_quiet_session_feed_is_not_extrapolated_far(self):
+        now = 1000000.0
+        state = {"windows": {"five_hour": {"pct": 90, "resets_at": now + 7200, "t": now - 600, "src": "session"}},
+                 "samples": {"five_hour": [[now - 1100, 70], [now - 600, 90]]}}
+        self.assertLessEqual(ug.assess(state, CFG, now)["worst"]["pct"], 91.0)
 
     def test_expired_window_ignored(self):
         self.assertEqual(assessment(99, resets_in_min=-1)["level"], ug.OK)
@@ -209,6 +216,23 @@ class HookProcess(unittest.TestCase):
         self.call(["hook", "SessionStart"], {"session_id": "s1", "cwd": self.repo, "hook_event_name": "SessionStart"}, env=env)
         self.assertEqual(load(os.path.join(self.data, "options.json")), {"wrapup_pct": "50"})
         self.assertIn("\033[38;5;208m5h 60%", self.feed(60))  # wrap-up colour at 60%
+
+    def test_in_session_feed_without_statusline(self):
+        # What hooks/feed.ts sends: the only live source in Claude Desktop.
+        iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+        self.call(["measure"], {"rateLimits": [{"kind": "five_hour", "percentUsed": 96.5, "resetsAt": iso},
+                                               {"kind": "other_product", "percentUsed": 100}]})
+        state = load(os.path.join(self.data, "usage.json"))
+        self.assertEqual(set(state["windows"]), {"five_hour"})
+        self.assertAlmostEqual(state["windows"]["five_hour"]["resets_at"], time.time() + 7200, delta=5)
+        out = self.hook("PostToolUse", tool_name="Edit")
+        self.assertIn("Hand-off protocol", out["hookSpecificOutput"]["additionalContext"])
+        # The feed is live, so nothing polls the usage endpoint.
+        self.assertFalse(os.path.exists(os.path.join(self.data, "fetch.lock")))
+
+    def test_empty_feed_records_nothing(self):
+        self.call(["measure"], {"rateLimits": []})
+        self.assertFalse(os.path.exists(os.path.join(self.data, "usage.json")))
 
     def test_statusline_output(self):
         out = self.feed(91)
@@ -339,7 +363,8 @@ class FakeUsage(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps({
                 "five_hour": {"utilization": 93.0, "resets_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 3600))},
                 "seven_day": {"utilization": 40.0, "resets_at": None},
-                "extra_usage": {"is_enabled": False}}).encode())
+                "seven_day_cowork": {"utilization": 100.0, "resets_at": None},
+            "extra_usage": {"is_enabled": False}}).encode())
 
     def log_message(self, *a):
         pass

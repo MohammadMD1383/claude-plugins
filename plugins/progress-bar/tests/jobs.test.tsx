@@ -1,4 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { DEFAULTS, readOptions } from '../hooks/format'
@@ -269,8 +270,8 @@ describe('rows', () => {
   })
 
   test('Claude is told how to wrap a long command', () => {
-    const text = jobInstructions(STATUS, '/p/bin')
-    expect(text).toContain('/p/bin/pbar run')
+    const text = jobInstructions(STATUS, '/p/scripts')
+    expect(text).toContain('/p/scripts/pbar run')
     expect(text).toContain(STATUS)
     expect(text).toContain('background')
   })
@@ -291,7 +292,7 @@ const BAND = (bodyColumns: number) => ({
   plugin: 'progress-bar',
   component: 'AbovePrompt' as const,
   surface: 'terminal' as const,
-  props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 })
 
 function session(on: On, lines: object[], alive = true) {
@@ -313,7 +314,7 @@ function session(on: On, lines: object[], alive = true) {
     for (const line of lines) yield { stream: 'stdout' as const, text: JSON.stringify(line) + '\n' }
     // The hub runs for the life of the session.
     await new Promise(() => {})
-    return { code: 0, signal: null }
+    return { value: { code: 0, signal: null } }
   })
   on('process.run', () => ({ value: { exitCode: alive ? 0 : 1, stdout: '', stderr: alive ? '' : 'No such process', isStdoutTruncated: false, isStderrTruncated: false } }) as never)
   on('ui.toast', (_$, e) => {
@@ -335,7 +336,7 @@ function session(on: On, lines: object[], alive = true) {
   return { clock, calls }
 }
 
-async function band($: Parameters<Parameters<typeof test>[1]>[0]) {
+async function band($: Engine) {
   const ui = await $.ui.mount(BAND(140))
   const text = (await ui.find({ type: 'Box' }))?.text
   return { ui, text }
@@ -348,11 +349,11 @@ test('the hub is started on the session socket and its path reaches every shell'
   await $.session.start({ cwd: '/', source: 'startup' } as never)
   const argv = calls.spawned[0]
   expect(argv?.[0]).toBe('python3')
-  expect(argv?.[1]).toMatch(/\/bin\/pbar$/)
+  expect(argv?.[1]).toMatch(/\/scripts\/pbar$/)
   expect(argv?.slice(2, 4)).toEqual(['hub', '--sock'])
   expect(argv?.[4]).toBe('/tmp/pbar-abcdef12.sock')
   expect(calls.env.PROGRESS_BAR_SOCK).toBe('/tmp/pbar-abcdef12.sock')
-  expect(calls.env.PATH).toMatch(/\/bin:\/usr\/bin$/)
+  expect(calls.env.PATH).toMatch(/\/scripts:\/usr\/bin$/)
 })
 
 test('reports that arrive on the socket are drawn under Claude\'s own bar', async ($, on) => {
