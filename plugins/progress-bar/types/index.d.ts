@@ -14,7 +14,7 @@ export type ProgressState = {
 
 export type JobStatus = 'running' | 'done' | 'failed' | 'died'
 
-/** A job some script or command reports through `pbar` (see bin/pbar). */
+/** A job some script or command reports through `pbar` (see scripts/pbar). */
 export type Job = {
   id: string
   label: string

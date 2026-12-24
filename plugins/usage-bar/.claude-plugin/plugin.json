@@ -1,7 +1,7 @@
 {
   "name": "usage-bar",
   "displayName": "Usage Bar",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "A one-line bar above the prompt: context window used/total, 5-hour and weekly limit usage with reset countdowns. Every section is optional.",
   "author": {
     "name": "MohammadMD1383"
@@ -50,7 +50,7 @@
     "placement": {
       "type": "string",
       "title": "Placement",
-      "description": "above-prompt: its own line directly above the input. footer: appended, dim, to the hint line under the input.",
+      "description": "above-prompt: its own line directly above the input. footer: appended, dim, to the hint line under the input (terminal only; other apps show the bar above the prompt).",
       "default": "above-prompt",
       "options": [
         "above-prompt",

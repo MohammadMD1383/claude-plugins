@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-PBAR = os.path.join(os.path.dirname(__file__), "..", "bin", "pbar")
+PBAR = os.path.join(os.path.dirname(__file__), "..", "scripts", "pbar")
 loader = importlib.machinery.SourceFileLoader("pbar", PBAR)
 spec = importlib.util.spec_from_loader("pbar", loader)
 pbar = importlib.util.module_from_spec(spec)

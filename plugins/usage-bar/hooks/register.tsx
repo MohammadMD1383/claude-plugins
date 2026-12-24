@@ -30,6 +30,14 @@ async function tick($: EngineInterface) {
   await update($, now, () => t)
 }
 
+async function windowOf($: EngineInterface, agentId: string): Promise<number | undefined> {
+  try {
+    return (await $.agent.list()).find(a => a.id === agentId)?.contextWindowSize
+  } catch {
+    return undefined
+  }
+}
+
 let ticker: Timer | undefined
 
 // Fills the bar from what the engine knows now and starts the countdown clock.
@@ -86,7 +94,8 @@ export const register: Register = (on, options) => {
       const used = contextTokens(result.usage)
       const { agentId } = e
       if (agentId !== undefined) {
-        await update($, agents, all => withAgent(all, agentId, { tokens: used, model: e.model }))
+        const window = await windowOf($, agentId)
+        await update($, agents, all => withAgent(all, agentId, { tokens: used, model: e.model, window }))
       } else {
         await update($, snapshot, s =>
           s && { ...s, tokens: used, percent: s.window > 0 ? Math.round((used / s.window) * 100) : s.percent, model: e.model },
@@ -98,17 +107,19 @@ export const register: Register = (on, options) => {
 
   if (o.placement === 'footer') {
     on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
+      // Only the terminal draws a hint line's tail; elsewhere the band stands in.
+      if (e.surface !== 'terminal') return next(e)
       const segs = segments(await read($, snapshot), await read($, now), o)
       if (segs.length === 0) return next(e)
       const text = lineText(segs, { meters: false, resets: true }).replaceAll(SEPARATOR, ' · ')
       const tail = e.props.tail ? `${e.props.tail} · ${text}` : text
       return next({ ...e, props: { ...e.props, tail } })
     })
-    return
   }
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
+    if (o.placement === 'footer' && e.surface === 'terminal') return next(e)
     const { agentId } = e.props.view
     const agent = agentId !== undefined ? (await read($, agents))[agentId] : undefined
     const segs = segments(await read($, snapshot), await read($, now), o, { agentId, agent })

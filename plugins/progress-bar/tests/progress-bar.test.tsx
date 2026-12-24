@@ -12,7 +12,7 @@ const BAND = (bodyColumns: number, isWorking = true) => ({
   plugin: 'progress-bar',
   component: 'AbovePrompt' as const,
   surface: 'terminal' as const,
-  props: { hasSurvey: false, isWorking, maxRows: 10, bodyColumns, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking, maxRows: 10, bodyColumns, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 })
 
 function engine(on: On) {

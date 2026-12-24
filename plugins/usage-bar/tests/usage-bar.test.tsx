@@ -12,7 +12,7 @@ const LIMITS: SessionRateLimit[] = [
 const BAND = (bodyColumns: number) => ({
   plugin: 'usage-bar',
   component: 'AbovePrompt' as const,
-  props: { hasSurvey: false, isWorking: false, maxRows: 10, bodyColumns, scroll: { offset: 0, bodyRows: 10 }, view: {} },
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns, scroll: { offset: 0, bodyRows: 10 }, view: {} },
 })
 
 function engine(on: On, rateLimits: SessionRateLimit[] = LIMITS) {
@@ -155,6 +155,32 @@ test('footer placement appends to the hint line', { options: { placement: 'foote
     props: { isDraft: false, isWorking: false, hint: '? for shortcuts' },
   })
   expect(tail).toBe('ctx 84k/200k · 5h 31% ↻ 2h14m · week 93% ↻ 3d4h')
+  await ui.unmount()
+})
+
+test('footer placement draws the band where no footer can', { options: { placement: 'footer' } }, async ($, on) => {
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  await $.session.measure(measureOf(engine(on)))
+  const desktop = await $.ui.mount({ ...BAND(120), surface: 'desktop' })
+  expect((await desktop.find({ type: 'Box' }))?.text).toContain('84k/200k')
+  await desktop.unmount()
+  const terminal = await $.ui.mount({ ...BAND(120), surface: 'terminal' })
+  expect(await terminal.find({ type: 'Box' })).toBeUndefined()
+  await terminal.unmount()
+})
+
+test('a subagent on another model is measured against its own window', async ($, on) => {
+  const measure = measureOf(engine(on))
+  steps(on)
+  on('agent.list', () => ({ value: [{ id: 'a1', contextWindowSize: 1_000_000 }] }) as never)
+  await $.session.measure(measure)
+  await step($, { model: 'claude-other', agentId: 'a1' })
+  const b = BAND(120)
+  const ui = await $.ui.mount({ ...b, surface: 'terminal', props: { ...b.props, view: { agentId: 'a1' } } })
+  expect((await ui.find({ type: 'Box' }))?.text).toContain('103k/1M')
   await ui.unmount()
 })
 

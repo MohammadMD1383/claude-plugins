@@ -1,5 +1,6 @@
 {
   "description": "usage-guard: usage-limit awareness. Silent while usage is normal.",
+  "modules": ["./feed.ts"],
   "hooks": {
     "SessionStart": [
       { "hooks": [ { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" hook SessionStart", "timeout": 10 } ] }

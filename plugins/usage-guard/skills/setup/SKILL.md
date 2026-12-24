@@ -1,5 +1,5 @@
 ---
-description: Install (or with "uninstall", remove) the usage-guard status line tap for live limit data
+description: Install (or with "uninstall", remove) the usage-guard status line segment that shows your limits in the terminal
 argument-hint: "[uninstall]"
 disable-model-invocation: true
 allowed-tools: Bash(sh ${CLAUDE_PLUGIN_ROOT}/scripts/run.sh *)

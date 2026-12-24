@@ -10,7 +10,12 @@ export type UsageBarSnapshot = {
 }
 
 /** A subagent's context as of its last model request. */
-export type UsageBarAgent = { tokens: number; model: string }
+export type UsageBarAgent = {
+  tokens: number
+  model: string
+  /** Its model's context window, when Claude Code tells. */
+  window?: number
+}
 
 declare module 'claude-code' {
   interface PluginState {

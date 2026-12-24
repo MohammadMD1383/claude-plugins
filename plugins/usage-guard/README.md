@@ -35,24 +35,27 @@ Any agent can pick up from there.
 /plugin install usage-guard@mohammadmd-plugins
 ```
 
-Then, optionally but recommended:
+It works right away in the terminal, the Code tab of the Claude Desktop app (not in its WSL sessions) and the VS Code extension.
+
+Optionally, to see your limits in the terminal's status line:
 
 ```text
 /usage-guard:setup
 ```
 
-This taps Claude Code's status line feed, which carries exact limit data on every response. If you already have a status line, it is kept and wrapped, and a usage segment such as `5h 91% ~14m left · 7d 40%` is appended to it. Run `/usage-guard:setup uninstall` to restore your original status line.
+This records Claude Code's status line feed and shows a usage segment. If you already have a status line, it is kept and wrapped, and a usage segment such as `5h 91% ~14m left · 7d 40%` is appended to it. Run `/usage-guard:setup uninstall` to restore your original status line.
 
-Requirements: Python 3 on `PATH`. macOS and Linux have it out of the box; on Windows, install it from python.org.
+Requirements: Claude Code 2.1.288 or later, and Python 3 on `PATH`. macOS and Linux have it out of the box; on Windows, install it from python.org.
 
 ## Where the numbers come from
 
-1. **The status line feed (preferred).** Claude Code officially gives status line commands `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`, `resets_at`) after every API response, for Pro and Max plans. Behind a Claude apps gateway it also sends `spend_limit`. Hooks don't receive this data, so `/usage-guard:setup` records it to a small shared cache that the hooks read. This costs no tokens and no network calls.
-2. **The usage endpoint (fallback).** Without the tap, a detached background process reads the same endpoint `/usage` uses, with your existing Claude Code login:
+1. **Claude Code itself (preferred).** A small hooks module in the plugin (`hooks/feed.ts`) receives the limits Claude Code reads with each response, for Pro, Max and Ultra plans, and saves them to a small shared cache that the other hooks read. This works everywhere Claude Code runs mods, including the Claude Desktop app, and costs no tokens and no network calls.
+2. **The status line feed (optional).** Claude Code officially gives status line commands `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`, `resets_at`) after every API response, for Pro, Max and Ultra plans. Behind a Claude apps gateway it also sends `spend_limit`. `/usage-guard:setup` records it to the same cache. Only the terminal runs status lines.
+3. **The usage endpoint (fallback).** When neither has reported recently, a detached background process reads the same endpoint `/usage` uses, with your existing Claude Code login:
    - It polls at most every 5 minutes (2.5 minutes once usage is elevated) and backs off on 429.
    - It never refreshes or rotates your token.
    - It is skipped for Bedrock, Vertex, Foundry and custom base URLs.
-   - On macOS the token is read from the Keychain, which may ask once for permission. Turn this off with `api_fallback: false` if you only want the status line.
+   - On macOS the token is read from the Keychain, which may ask once for permission. Turn this off with `api_fallback: false` if you only want Claude Code's own data.
 
 The cache is account-wide, so several Claude sessions running in parallel all see the shared burn.
 
@@ -125,8 +128,8 @@ Set `USAGE_GUARD_DISABLE=1` to switch the plugin off for one shell.
 
 Everything the plugin runs, reads, sends and writes:
 
-- **Runs:** `scripts/run.sh`, which starts `scripts/usage_guard.py` with your local Python 3. It also runs read-only `git` commands (`rev-parse`, `status`, `log`) in your project. It installs nothing and downloads no packages.
-- **Network:** one request type only: `GET https://api.anthropic.com/api/oauth/usage`, the endpoint Claude Code's own `/usage` command reads. It is sent only by the fallback poller, in the background, at most every 2.5–5 minutes, and never when the status line tap is feeding data. No other host is ever contacted. There is no telemetry or analytics. Set `api_fallback: false` to make the plugin fully offline.
+- **Runs:** `scripts/run.sh`, which starts `scripts/usage_guard.py` with your local Python 3. The hooks module `hooks/feed.ts` starts the same script to save each limit reading. It also runs read-only `git` commands (`rev-parse`, `status`, `log`) in your project. It installs nothing and downloads no packages.
+- **Network:** one request type only: `GET https://api.anthropic.com/api/oauth/usage`, the endpoint Claude Code's own `/usage` command reads. It is sent only by the fallback poller, in the background, at most every 2.5–5 minutes, and never while Claude Code itself is supplying the data. No other host is ever contacted. There is no telemetry or analytics. Set `api_fallback: false` to make the plugin fully offline.
 - **Credentials:** for that request only, the poller reads Claude Code's existing OAuth access token from Claude Code's own store: `~/.claude/.credentials.json`, the macOS Keychain item `Claude Code-credentials`, or `CLAUDE_CODE_OAUTH_TOKEN`. The token is sent only to `api.anthropic.com`. It is never logged, stored, refreshed or sent anywhere else.
 - **Reads:** hook input from Claude Code, the tail of the session transcript and the session's task list. These are read only when the limit is hit, to write the emergency snapshot.
 - **Writes, in your project:** only the hand-off file (`HANDOFF.md` by default), and only when the limit is hit or Claude follows the hand-off protocol. Commits happen only when Claude runs the protocol with `auto_commit` on. The plugin never pushes.
@@ -134,19 +137,20 @@ Everything the plugin runs, reads, sends and writes:
 
 ## Limitations
 
-- The fallback endpoint isn't a documented API and may change. The status line feed is official.
+- The fallback endpoint isn't a documented API and may change. It is only used when Claude Code's own data is missing.
 - Readings arrive per response, or every few minutes from the fallback. A single huge response can still overshoot, which is why the burn-rate projection warns early and the emergency snapshot exists.
 - Usage credits: if extra usage is enabled, hitting the limit bills credits rather than stopping you. Claude is told so, and the thresholds stay the same.
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v   # 25 tests: parsing, levels, burn rate, hooks, snapshot, setup, fetch
+python3 -m unittest discover -s tests -v   # 28 tests: parsing, levels, burn rate, hooks, snapshot, setup, fetch
 claude plugin validate . --strict
+claude plugin test .                        # the hooks module that feeds limits to the script
 claude --plugin-dir .                       # try it locally
 ```
 
-Layout: this directory is the plugin; the marketplace manifest lives at the repository root. `scripts/usage_guard.py` is the single stdlib-only engine behind the hooks, the status line, the fetcher and the commands; `hooks/hooks.json` wires six events to it; `skills/` contains the three user-invoked commands.
+Layout: this directory is the plugin; the marketplace manifest lives at the repository root. `scripts/usage_guard.py` is the single stdlib-only engine behind the hooks, the status line, the fetcher and the commands; `hooks/hooks.json` wires six events to it; `hooks/feed.ts` passes it the limits Claude Code reads; `skills/` contains the three user-invoked commands.
 
 ## License
 
