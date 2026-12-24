@@ -1,0 +1,35 @@
+{
+  "name": "self-compact",
+  "displayName": "Self Compact",
+  "version": "0.1.0",
+  "description": "Lets Claude compact its own conversation, at a moment it picks or when you ask in plain words, steered by a plan of what is done, what remains and what to keep word for word. Then it carries on with the next step.",
+  "author": {
+    "name": "MohammadMD1383"
+  },
+  "repository": "https://github.com/MohammadMD1383/claude-plugins/tree/main/plugins/self-compact",
+  "license": "MIT",
+  "keywords": [
+    "compact",
+    "compaction",
+    "context",
+    "context-window",
+    "long-running",
+    "mod"
+  ],
+  "userConfig": {
+    "suggest_at": {
+      "type": "number",
+      "title": "Start suggesting at (percent)",
+      "description": "How full the context gets, as a share of the point where automatic compaction would run, before Claude is told so it can pick a good moment. 0: never; Claude compacts only when you ask.",
+      "default": 60,
+      "min": 0,
+      "max": 95
+    },
+    "resume": {
+      "type": "boolean",
+      "title": "Carry on afterwards",
+      "description": "After compacting in the middle of a task, start Claude's next turn with the plan and the next step. Turn off to have it wait for you.",
+      "default": true
+    }
+  }
+}

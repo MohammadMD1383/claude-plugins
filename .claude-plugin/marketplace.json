@@ -24,6 +24,12 @@
       "source": "./plugins/progress-bar",
       "description": "A progress bar above the prompt: Claude fills it in through a tool, and any script or command reports its own through a unix socket, with a warning when a job stalls or dies.",
       "category": "productivity"
+    },
+    {
+      "name": "self-compact",
+      "source": "./plugins/self-compact",
+      "description": "Lets Claude compact its own conversation at a good moment, or when you ask in plain words, around what is done and what remains. Then it carries on.",
+      "category": "productivity"
     }
   ]
 }
