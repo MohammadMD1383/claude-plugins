@@ -18,7 +18,7 @@ const SUMMARY = [{ role: 'user' as const, text: 'summary', toolUses: [] }]
 
 type World = {
   tokens: number | undefined
-  compact: () => { messages: typeof SUMMARY; tokensBefore?: number; tokensAfter?: number } | { skip: string } | { deny: string }
+  compact: () => { messages: typeof SUMMARY; tokensBefore?: number; tokensAfter?: number } | { skip: string }
 }
 
 /** Claude Code's side: what the mod asked for, and answers the test can change. */
@@ -187,7 +187,7 @@ describe('compacting', () => {
   test('a turn that got in first only delays it', async ($, on) => {
     const { w, seen, clock } = world(on)
     const succeed = w.compact
-    w.compact = () => ({ deny: 'a turn is running' })
+    w.compact = () => ({ skip: 'a turn is running' })
     await call($)
     await end($)
     expect(seen.prompts).toHaveLength(0)

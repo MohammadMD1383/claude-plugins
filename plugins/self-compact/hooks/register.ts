@@ -135,18 +135,18 @@ async function compact($: EngineInterface, o: Options, job: Job) {
     why = done.skip
   } catch (error) {
     why = error instanceof Error ? error.message : String(error)
-    if (why.includes('a turn is running')) {
-      // Either this turn is still winding down, so try once more in a moment, or
-      // something queued got in first, and the end of that turn tries again.
-      pending ??= job
-      if (!job.isRetried) {
-        job.isRetried = true
-        $.clock.after(RETRY_MS, () => compactPending($, o))
-      }
-      return
-    }
   } finally {
     running = null
+  }
+  if (why.includes('a turn is running')) {
+    // Either this turn is still winding down, so try once more in a moment, or
+    // something queued got in first, and the end of that turn tries again.
+    pending ??= job
+    if (!job.isRetried) {
+      job.isRetried = true
+      $.clock.after(RETRY_MS, () => compactPending($, o))
+    }
+    return
   }
   $.ui.log(`the conversation was not compacted: ${why}`)
   if (plan.nextStep && o.resume && !job.isOvertaken) void start($, failedText(plan, why))
