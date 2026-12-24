@@ -1,0 +1,33 @@
+<!--meta
+{
+  "title": "self-compact: Let Claude Code Compact Its Own Context",
+  "h1": "self-compact: Claude compacts its own context",
+  "description": "self-compact is a free Claude Code mod that lets Claude compact its own conversation at a good moment, around what is done and what remains.",
+  "plugin": "self-compact",
+  "language": "TypeScript",
+  "requirements": "Claude Code 2.1.333 or later",
+  "highlights": [
+    "Claude picks a natural break instead of hitting the limit mid-task",
+    "The summary is written around what is done and what remains",
+    "Key facts are handed back word for word",
+    "Ask in plain words: compact when the tests pass",
+    "Carries on with the next step by itself"
+  ],
+  "published": "2026-12-24"
+}
+-->
+<!-- Extra sections for the self-compact page. Everything else on the page (facts, install,
+     the README itself) is generated from plugins/self-compact/ so it can't go stale. -->
+<h2 id="faq">FAQ</h2>
+  <div class="qa">
+    <h3>How is this different from auto-compact?</h3>
+    <p>Auto-compact runs when the context reaches a limit, wherever Claude happens to be. With self-compact, Claude chooses a moment between steps and says what is finished, what remains and what must be kept word for word. Auto-compact stays on as the safety net.</p>
+  </div>
+  <div class="qa">
+    <h3>How is it different from typing /compact with instructions?</h3>
+    <p>You don't have to be there or know what to write. You can still steer it in plain words, such as "compact when the tests pass and keep the API notes".</p>
+  </div>
+  <div class="qa">
+    <h3>Can I stop Claude from compacting on its own?</h3>
+    <p>Yes. Set <code>suggest_at</code> to <code>0</code> and it compacts only when you ask.</p>
+  </div>

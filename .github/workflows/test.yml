@@ -17,7 +17,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Not ubuntu-latest: Python 3.9 has no build for Ubuntu 26.04.
+        os: [ubuntu-24.04, macos-latest]
         python: ["3.9", "3.12"]
     runs-on: ${{ matrix.os }}
     defaults:
@@ -50,6 +51,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code@latest
+      - run: claude plugin validate .
+      - run: claude plugin test .
+  self-compact:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: plugins/self-compact
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
